@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "uc-multi-engine-poc"
+version = "0.1.0"
+description = "One Delta Lake table governed by Unity Catalog OSS, queried consistently across DuckDB, PySpark, and Delta-RS."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+dependencies = [
+    "deltalake>=1.0.0",
+    "duckdb>=1.4.0",
+    "httpx>=0.27.0",
+    "pyarrow>=18.0.0",
+    "pyjwt[crypto]>=2.9.0",
+    "pyspark>=4.0.0,<4.4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.9.0",
+]
+
+[project.scripts]
+uc-poc = "uc_multi_engine.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/uc_multi_engine"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "B", "SIM", "RUF"]
+ignore = ["B008"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
