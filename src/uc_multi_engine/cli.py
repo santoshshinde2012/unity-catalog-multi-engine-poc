@@ -7,6 +7,7 @@ import json
 import os
 import sys
 from dataclasses import asdict
+from importlib import metadata
 from pathlib import Path
 
 from uc_multi_engine.catalog.server import LocalUCServerManager
@@ -26,26 +27,53 @@ def _resolve_java_home(explicit: str | None) -> Path | None:
     return None
 
 
+_ENGINE_PACKAGES = {
+    "DuckDB": "duckdb",
+    "PySpark": "pyspark",
+    "Delta-RS (UC REST)": "deltalake",
+}
+
+
+def _display_storage(location: str) -> str:
+    """Show a repo-relative storage location so output never leaks machine paths."""
+    raw = location.removeprefix("file://")
+    try:
+        return str(Path(raw).resolve().relative_to(Path.cwd()))
+    except ValueError:
+        return Path(raw).name
+
+
+def _engine_label(engine_name: str) -> str:
+    """Append the installed package version to an engine name when known."""
+    package = _ENGINE_PACKAGES.get(engine_name)
+    if package is None:
+        return engine_name
+    try:
+        return f"{engine_name} {metadata.version(package)}"
+    except metadata.PackageNotFoundError:
+        return engine_name
+
+
 def _print_summary(summary: PocRunSummary) -> None:
-    print("=" * 72)
+    print("=" * 78)
     print("Unity Catalog OSS: One Table, Multi-Engine POC")
-    print("=" * 72)
+    print("=" * 78)
     print(f"Table:            {summary.table.full_name}")
     print(f"Format / Type:    {summary.table.data_source_format} ({summary.table.table_type})")
-    print(f"Storage Location: {summary.table.storage_location}")
+    print(f"Storage Location: {_display_storage(summary.table.storage_location)}")
     print(f"Rows Written:     {summary.row_count_written}")
-    print("-" * 72)
+    print("-" * 78)
     print(
-        f"{'Engine':<22} {'Total':>7} {'Active':>8} {'Overdue':>9} "
+        f"{'Engine':<28} {'Total':>7} {'Active':>8} {'Overdue':>9} "
         f"{'Returned':>10} {'Time (ms)':>10}"
     )
-    print("-" * 72)
+    print("-" * 78)
     for res in summary.engine_results:
         print(
-            f"{res.engine_name:<22} {res.total_loans:>7} {res.active_loans:>8} "
+            f"{_engine_label(res.engine_name):<28} {res.total_loans:>7} {res.active_loans:>8} "
             f"{res.overdue_loans:>9} {res.returned_loans:>10} {res.elapsed_ms:>10.2f}"
         )
-    print("-" * 72)
+    print("-" * 78)
 
     baseline = summary.engine_results[0]
     print("Branch Breakdown (identical across all engines):")
@@ -58,7 +86,7 @@ def _print_summary(summary: PocRunSummary) -> None:
     for g in baseline.genre_summaries:
         print(f"  - {g.genre:<18} total={g.total_loans:>3}  overdue={g.overdue_loans:>2}")
 
-    print("-" * 72)
+    print("-" * 78)
     status_label = "PASS (100% identical)" if summary.agreement.all_match else "FAIL"
     print(f"Cross-Engine Agreement: {status_label}")
     for diff in summary.agreement.discrepancies:
@@ -67,7 +95,7 @@ def _print_summary(summary: PocRunSummary) -> None:
     if summary.access_check is not None:
         ac = summary.access_check
         ac_status = "PASS" if ac.passed else "FAIL"
-        print("-" * 72)
+        print("-" * 78)
         print(f"Access Control & Revocation ({ac.principal}): {ac_status}")
         print(
             f"  - With SELECT granted:    read_succeeded={ac.granted_read_succeeded} "
@@ -79,7 +107,7 @@ def _print_summary(summary: PocRunSummary) -> None:
         )
         if ac.revoked_engine_error:
             print(f"  - Engine error excerpt:   {ac.revoked_engine_error}")
-    print("=" * 72)
+    print("=" * 78)
 
 
 def _write_json_report(summary: PocRunSummary, output_path: Path) -> None:

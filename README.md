@@ -1,63 +1,188 @@
-# Unity Catalog OSS: One Table, Multi-Engine POC
+# Unity Catalog OSS: One Table, Multi-Engine
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/santoshshin)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Unity Catalog OSS](https://img.shields.io/badge/Unity%20Catalog%20OSS-0.8.0-FF3621)](https://github.com/unitycatalog/unitycatalog)
+[![Delta Lake](https://img.shields.io/badge/Delta%20Lake-table%20format-00ADD4)](https://delta.io/)
 
-Different teams use different data tools. One analyst loads data into DuckDB, a data engineering team runs PySpark, and a lightweight Python service reads Delta files directly. Once each team keeps its own copy, numbers drift and nobody knows which copy is right or who is allowed to read it.
+Register **one** Delta Lake table in **Unity Catalog OSS** and read it from **three independent engines** (DuckDB, PySpark, and Delta-RS). Every engine returns the same answer, and revoking `SELECT` in Unity Catalog blocks the next read.
 
-This proof of concept solves that problem with **Unity Catalog OSS**: one synthetic **library book loans** Delta Lake table (`library.circulation.library_loans`, 200 rows) is registered once in Unity Catalog OSS and queried by **three independent engines** (**DuckDB**, **PySpark**, and **Delta-RS via UC REST**). Every engine returns identical counts and breakdowns, and revoking `SELECT` in Unity Catalog OSS immediately blocks reads.
+The example is deliberately simple: a small public library with **200 synthetic book loans** stored in `library.circulation.library_loans`.
 
-## What This POC Demonstrates
+---
 
-1. **Single Delta Lake source of truth** — Writes 200 deterministic synthetic library book loans (`loan_id`, `book_title`, `author`, `genre`, `branch`, `borrower_id`, `loan_date`, `due_date`, `return_date`, `status`, `days_borrowed`) once in Delta Lake format.
-2. **Central governance in Unity Catalog OSS** — Registers `library.circulation.library_loans` once in Unity Catalog OSS via its REST API.
-3. **Three query engines, one identical answer**:
-   - **DuckDB** attaches Unity Catalog OSS through the official `uc_catalog` (`unity_catalog`) and `delta` extensions.
-   - **PySpark** connects directly to Unity Catalog OSS through `UCSingleCatalog` and `delta-spark`.
-   - **Delta-RS (UC REST)** resolves governed table metadata via the Unity Catalog OSS REST API and reads the Delta table via `deltalake`.
-4. **Live access control and revocation** — Provisions a test user (`analyst@library.local`) via UC SCIM2, grants `USE CATALOG`, `USE SCHEMA`, and `SELECT`, verifies reads succeed, revokes `SELECT`, and verifies both the UC REST API (`HTTP 403`) and DuckDB reject subsequent reads.
+## Architecture
+
+```mermaid
+flowchart LR
+    G["Synthetic loan generator<br/>200 library loans"] --> D[("Delta Lake table<br/>data/library_loans")]
+    D -. registered as .-> UC
+
+    subgraph UC["Unity Catalog OSS v0.8.0 (Casbin RBAC)"]
+        T["library.circulation.library_loans<br/>table metadata + grants"]
+    end
+
+    T -- "uc_catalog + delta extensions" --> DK["DuckDB 2.0.1"]
+    T -- "UCSingleCatalog + delta-spark" --> SP["PySpark 4.3.0"]
+    T -- "UC REST metadata lookup" --> DR["Delta-RS 1.7.0"]
+
+    DK --> C{"Result comparator"}
+    SP --> C
+    DR --> C
+    C --> R["Agreement report<br/>200 / 42 / 36 / 122"]
+
+    A["Access check<br/>SCIM2 user + grants"] -- "grant then revoke SELECT" --> T
+    T -- "HTTP 403 after revoke" --> A
+```
+
+1. The generator writes 200 deterministic library loans once, as a Delta Lake table.
+2. Unity Catalog OSS registers that table as `library.circulation.library_loans` and owns its permissions.
+3. DuckDB, PySpark, and Delta-RS each resolve the table through Unity Catalog and compute the same loan summary.
+4. A comparator checks that all three results are identical.
+5. A separate access check grants `SELECT` to a test user, confirms the read works, revokes `SELECT`, and confirms the read is denied.
+
+---
+
+## Live Verified Snapshots
+
+Both snapshots are rendered from the real terminal output of a live end-to-end run against Unity Catalog OSS v0.8.0 with `server.authorization=enable`. The storage location is shown relative to the repository.
+
+### Three engines, one identical answer
+
+![DuckDB, PySpark, and Delta-RS return identical loan counts and breakdowns for library.circulation.library_loans](docs/images/01-multi-engine-agreement.png)
+
+DuckDB 2.0.1, PySpark 4.3.0, and Delta-RS 1.7.0 each read the same governed table and report **200 total**, **42 active**, **36 overdue**, and **122 returned** loans, with matching branch and genre breakdowns.
+
+### Access revoked, reads blocked
+
+![After SELECT is revoked, Unity Catalog returns HTTP 403 and DuckDB fails with a catalog error](docs/images/02-access-revocation-403.png)
+
+The test user `analyst@library.local` reads all **200** rows while `SELECT` is granted. After `SELECT` is revoked, the Unity Catalog REST API answers **HTTP 403** and DuckDB fails with a `CatalogException`.
+
+---
+
+## Why This Matters
+
+- **Copies drift.** When each team keeps its own extract of the same data, the numbers slowly stop matching and nobody knows which one is right.
+- **Permissions get repeated.** Access rules are often set again in every tool, so one tool can still allow a read that another tool blocks.
+- **One catalog fixes both.** With Unity Catalog OSS, the table is registered once. Every engine looks up the same table, and one permission change applies to all of them.
+
+This POC shows that idea end to end on a laptop, with no cloud account and no paid service.
+
+---
+
+## What the Run Verifies
+
+| Check | Expected | Verified result |
+| --- | --- | --- |
+| Rows written to Delta Lake | 200 | 200 |
+| DuckDB 2.0.1 (total / active / overdue / returned) | 200 / 42 / 36 / 122 | 200 / 42 / 36 / 122 |
+| PySpark 4.3.0 (total / active / overdue / returned) | 200 / 42 / 36 / 122 | 200 / 42 / 36 / 122 |
+| Delta-RS 1.7.0 (total / active / overdue / returned) | 200 / 42 / 36 / 122 | 200 / 42 / 36 / 122 |
+| Branch and genre breakdowns | Identical across engines | Identical across engines |
+| Read with `SELECT` granted | Succeeds | 200 rows read |
+| Unity Catalog REST after `SELECT` revoked | Denied | HTTP 403 |
+| DuckDB read after `SELECT` revoked | Denied | `CatalogException` |
+
+---
 
 ## SOLID Architecture
 
-The codebase is organized cleanly around every SOLID principle:
-
-| Principle | How It Is Applied | Key Files |
+| Principle | How it is applied | Where |
 | --- | --- | --- |
-| **Single Responsibility (SRP)** | Each module has one focused job: immutable domain models, deterministic data generation, Delta persistence, UC REST client, RS512 token signing, one module per query engine, comparison, access verification, orchestration, and CLI. | `src/uc_multi_engine/domain/models.py`, `data/`, `catalog/`, `engines/`, `verification/` |
-| **Open/Closed (OCP)** | Adding a new query engine (for example Trino, Daft, or Databricks SQL) requires only a new `QueryEngine` implementation registered in `container.py` — zero changes to the orchestrator or comparator. | `src/uc_multi_engine/engines/`, `container.py` |
-| **Liskov Substitution (LSP)** | `DuckDBEngine`, `SparkEngine`, and `DeltaRsEngine` are completely interchangeable behind `QueryEngine` and return the exact same normalized `EngineQueryResult` contract. | `src/uc_multi_engine/engines/*.py` |
-| **Interface Segregation (ISP)** | Narrow, role-specific `Protocol` interfaces (`LoanGenerator`, `DeltaTableWriter`, `TableCatalogClient`, `PermissionManager`, `TokenIssuer`, `QueryEngine`, `ResultComparator`) prevent callers from depending on unused methods. | `src/uc_multi_engine/domain/protocols.py` |
-| **Dependency Inversion (DIP)** | `MultiEnginePocOrchestrator` and `AccessRevocationVerifier` depend strictly on abstract protocols; concrete implementations are wired in the composition root. | `src/uc_multi_engine/orchestrator.py`, `container.py` |
+| **Single Responsibility** | Each module does one job: domain values, loan generation, Delta writing, Unity Catalog REST calls, token signing, local server lifecycle, one module per engine, result comparison, access verification, orchestration, and the CLI. | `domain/models.py`, `data/generator.py`, `data/writer.py`, `catalog/client.py`, `catalog/tokens.py`, `catalog/server.py`, `engines/*.py`, `verification/*.py`, `orchestrator.py`, `cli.py` |
+| **Open/Closed** | A new engine (for example Trino or Daft) is added as a new `QueryEngine` class and wired in the composition root. The orchestrator and comparator stay unchanged. | `engines/`, `container.py` |
+| **Liskov Substitution** | `DuckDBEngine`, `SparkEngine`, and `DeltaRsEngine` can replace each other behind `QueryEngine` and all return the same `EngineQueryResult` shape. | `engines/duckdb_engine.py`, `engines/spark_engine.py`, `engines/deltars_engine.py` |
+| **Interface Segregation** | Small `Protocol` interfaces, one per role: `LoanGenerator`, `DeltaTableWriter`, `TableCatalogClient`, `PermissionManager`, `TokenIssuer`, `QueryEngine`, `ResultComparator`. | `domain/protocols.py` |
+| **Dependency Inversion** | The orchestrator and access verifier depend only on protocols. Concrete classes are created in one place. | `orchestrator.py`, `verification/access_verifier.py`, `container.py` |
 
-## Budget and Compute Needs
+### Project Layout
 
-| Environment | Components Required | Estimated Cost |
-| --- | --- | --- |
-| **Local OSS (Default)** | Java 17+, Unity Catalog OSS server (local JVM or Docker), Python 3.11+, DuckDB, local PySpark, `deltalake` | **$0 (100% Free & Local)** |
-| **Databricks Free Edition (Optional)** | Same Delta table and governance pattern using managed Unity Catalog in a Databricks Free Edition workspace | **$0 (Free Tier)** |
+```text
+.
+├── src/uc_multi_engine/
+│   ├── domain/          # Immutable models and Protocol interfaces
+│   ├── data/            # Deterministic loan generator and Delta writer
+│   ├── catalog/         # Unity Catalog REST client, token signing, local server manager
+│   ├── engines/         # DuckDB, PySpark, and Delta-RS query engines
+│   ├── verification/    # Cross-engine comparator and access-revocation verifier
+│   ├── orchestrator.py  # End-to-end flow
+│   ├── container.py     # Composition root
+│   └── cli.py           # uc-poc command-line entrypoint
+├── tests/               # Unit and integration tests
+├── docs/images/         # Snapshots from the live verified run
+├── .github/FUNDING.yml
+├── Makefile
+└── pyproject.toml
+```
 
-## Prerequisites
+---
 
-- Python 3.11+ and `uv` (or `pip`)
-- Java 17+ (`JAVA_HOME` set) for Unity Catalog OSS and local PySpark
-- A local Unity Catalog OSS server (either a built checkout of `unitycatalog/unitycatalog` or the official `unitycatalog/unitycatalog` Docker image)
+## Quickstart
 
-## Quick Start
+### Prerequisites
+
+- Python 3.11 or newer, and [`uv`](https://docs.astral.sh/uv/) (or `pip`)
+- Java 17 or newer, with `JAVA_HOME` set (needed by Unity Catalog OSS and local PySpark)
+- A local build of [Unity Catalog OSS](https://github.com/unitycatalog/unitycatalog) v0.8.0
+
+### Install
 
 ```bash
-# 1. Create the virtual environment and install dependencies
+git clone https://github.com/santoshshinde2012/unity-catalog-multi-engine-poc.git
+cd unity-catalog-multi-engine-poc
 make install
+```
 
-# 2. Run against a managed local Unity Catalog OSS checkout (boots & stops UC automatically)
+### Test and lint
+
+```bash
+make test    # pytest
+make lint    # ruff check and ruff format --check
+```
+
+### Run end to end
+
+```bash
+# Boots a local Unity Catalog OSS server with authorization enabled,
+# runs all three engines and the access-revocation check, then stops the server.
 .venv/bin/uc-poc run --uc-home /path/to/unitycatalog
+```
 
-# Or run against an already-running Unity Catalog OSS server (e.g., Docker on port 8080)
+The run prints the summary shown in the snapshots and writes a JSON report to `output/run-summary.json`. It exits with `0` on success, `2` if the engines disagree, and `3` if the access check fails.
+
+To use a Unity Catalog OSS server that is already running:
+
+```bash
 .venv/bin/uc-poc run --endpoint http://127.0.0.1:8080 --skip-access-check
 ```
 
-## Development Commands
+Useful options: `--rows` (default `200`), `--port` (default `18080` for the managed server), `--skip-spark`, `--java-home`, and `--output-json`.
+
+### Clean up
 
 ```bash
-make test    # Run unit and integration tests with pytest
-make lint    # Run ruff lint and formatting checks
-make clean   # Remove local generated data, output, and temporary catalog state
+make clean   # removes generated data, output, and local catalog state
 ```
+
+---
+
+## Budget and Compute Needs
+
+| Item | What is needed | Cost |
+| --- | --- | --- |
+| Compute | One laptop or small VM with 4 CPU cores and 8 GB RAM | No extra cost |
+| Unity Catalog OSS | Local server built from source, started and stopped by the POC | Free (open source) |
+| Query engines | DuckDB, local PySpark, and Delta-RS installed as Python packages | Free (open source) |
+| Storage | About 1 MB for the Delta table and local catalog database | No extra cost |
+| Cloud services | None required | $0 |
+
+---
+
+## Data and Privacy
+
+All data is synthetic and generated with a fixed seed. The only user in the access check is the fictional `analyst@library.local`. No real people, credentials, or external services are involved.
+
+## Support
+
+If this POC is useful, you can support the work on [Buy Me a Coffee](https://buymeacoffee.com/santoshshin).
