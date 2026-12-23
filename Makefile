@@ -1,8 +1,10 @@
-.PHONY: install lint format test run clean
+.PHONY: setup install lint format test run benchmark all clean
 
 PYTHON ?= .venv/bin/python
 PYTEST ?= .venv/bin/pytest
 RUFF ?= .venv/bin/ruff
+
+setup: install
 
 install:
 	uv venv .venv
@@ -21,6 +23,12 @@ test:
 
 run:
 	$(PYTHON) -m uc_multi_engine.cli run
+
+benchmark:
+	$(PYTHON) scripts/run_all.py
+
+all:
+	$(PYTHON) scripts/run_all.py
 
 clean:
 	rm -rf data output uc-data derby.log metastore_db spark-warehouse .pytest_cache .ruff_cache
