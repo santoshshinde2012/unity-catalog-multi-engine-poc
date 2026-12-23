@@ -183,6 +183,51 @@ make clean   # removes generated data, output, and local catalog state
 
 All data is synthetic and generated with a fixed seed. The only user in the access check is the fictional `analyst@library.local`. No real people, credentials, or external services are involved.
 
+## Verified Multi-Principal RBAC Matrix & DML Schema-Evolution Parity
+
+All results below were measured live against an isolated Unity Catalog OSS v0.8.0 server with Casbin RBAC authorization enabled.
+
+### Multi-Principal Casbin RBAC Matrix (12/12 Cells Verified Live)
+
+| Principal | Role State | Expected | REST API | DuckDB | PySpark | Rows Returned |
+| --- | --- | --- | --- | --- | --- | --- |
+| `admin` | Metastore admin | ALLOW | `200` ALLOW | ALLOW | ALLOW | 200 / 200 |
+| `analyst@library.local` | Granted `USE` + `SELECT` | ALLOW | `200` ALLOW | ALLOW | ALLOW | 200 / 200 |
+| `analyst@library.local` | Revoked `SELECT` | DENY | `403` DENY | DENY | DENY | — |
+| `viewer@external.local` | Unauthorized (0 grants) | DENY | `403` DENY | DENY | DENY | — |
+
+### Delta Append + Schema Evolution Parity (`late_fee_usd`, Delta Version 1)
+
+After appending 50 new loans with a new nullable `late_fee_usd` column (`schema_mode="merge"`), all three engines independently agreed on every metric with **0 discrepancies**:
+
+| Engine | Total Loans | `late_fee_usd` Present | Historical `NULL` Rows | Populated New Rows | Total Late Fees |
+| --- | ---: | --- | ---: | ---: | ---: |
+| DuckDB | 250 | Yes | 200 | 50 | $25.00 |
+| Delta-RS | 250 | Yes | 200 | 50 | $25.00 |
+| PySpark | 250 | Yes | 200 | 50 | $25.00 |
+
+### Unity Catalog OSS vs Managed Databricks Unity Catalog
+
+- **Shared core:** Three-level namespace (`catalog.schema.table`), external/managed Delta tables, Iceberg REST Catalog API, Casbin/grant-based table privileges, and multi-engine interoperability (DuckDB, PySpark, Delta-RS, Trino).
+- **Managed-only capabilities:** Automatic column-level lineage capture, built-in audit system tables, ABAC row filters and column masks, governed tags/classification, Lakehouse Monitoring, and turnkey cloud credential vending without custom server operations.
+
+### How to Run the Deep Verification Suite
+
+```bash
+python -c "
+from pathlib import Path
+from uc_multi_engine.experiments.deep_verification import UcDeepExperimentSuite
+report = UcDeepExperimentSuite(
+    uc_home=Path('/home/box/opt/unitycatalog-0.8.0'),
+    work_dir=Path('output/deep_verification_run'),
+    port=18088,
+    java_home=Path('/home/box/opt/java'),
+).run_all(Path('output/deep_verification.json'))
+print(report.to_json())
+"
+pytest -q
+```
+
 ## Support
 
 If this POC is useful, you can support the work on [Buy Me a Coffee](https://buymeacoffee.com/santoshshin).
