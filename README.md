@@ -131,7 +131,7 @@ Useful options: `--rows` (default `200`), `--port` (default `18080` for the mana
 
 ## Live Verified Snapshots
 
-Both snapshots are rendered from the real terminal output of a live end-to-end run against Unity Catalog OSS v0.8.0 with `server.authorization=enable`. The storage location is shown relative to the repository.
+All snapshots are rendered from the real terminal output of a live end-to-end run against Unity Catalog OSS v0.8.0 with `server.authorization=enable`. The storage location is shown relative to the repository.
 
 ### Three engines, one identical answer
 
@@ -144,6 +144,18 @@ DuckDB 2.0.1, PySpark 4.3.0, and Delta-RS 1.7.0 each read the same governed tabl
 ![After SELECT is revoked, Unity Catalog returns HTTP 403 and DuckDB fails with a catalog error](docs/images/02-access-revocation-403.png)
 
 The test user `analyst@library.local` reads all **200** rows while `SELECT` is granted. After `SELECT` is revoked, the Unity Catalog REST API answers **HTTP 403** and DuckDB fails with a `CatalogException`.
+
+### Four principals, one permission answer on every surface
+
+![Live 4-principal Casbin RBAC verification across the Unity Catalog REST API, DuckDB and PySpark, with 12 of 12 cells matched](docs/images/03-casbin-rbac-matrix.png)
+
+Live `python scripts/run_all.py --rbac-matrix` output with Casbin authorization enabled. Four principal states are checked on three surfaces (REST API, DuckDB, and PySpark), and all **12/12** cells match the expected decision. `admin` and `analyst@library.local` with `SELECT` granted are allowed (**HTTP 200**). `analyst@library.local` after `SELECT` is revoked and the unauthorized `viewer@external.local` are denied (**HTTP 403**) on every surface.
+
+### Delta schema evolution, same answer from all three engines
+
+![Post-evolution agreement of DuckDB, Delta-RS and PySpark on 250 loans after late_fee_usd is added at Delta version 1](docs/images/04-delta-schema-evolution-parity.png)
+
+Live `python scripts/run_all.py --delta-schema-parity` output after 50 loans with the new `late_fee_usd` column are appended at Delta protocol version **v1**. DuckDB, Delta-RS, and PySpark each report **250** total loans, the evolved `late_fee_usd` column, **200** historical `NULL` rows, **50** populated fees, and total late fees of **USD 25.00**, with **0** discrepancies.
 
 ---
 
@@ -234,9 +246,11 @@ All data is synthetic and generated with a fixed seed. The only user in the acce
 ├── scripts/
 │   ├── bootstrap_uc.sh              Clones and builds Unity Catalog OSS v0.8.0
 │   └── run_all.py                   Single-command end-to-end runner
-├── docs/images/                     Two snapshots from the live verified run
+├── docs/images/                     Four snapshots from the live verified run
 │   ├── 01-multi-engine-agreement.png
-│   └── 02-access-revocation-403.png
+│   ├── 02-access-revocation-403.png
+│   ├── 03-casbin-rbac-matrix.png
+│   └── 04-delta-schema-evolution-parity.png
 ├── src/uc_multi_engine/
 │   ├── cli.py                       uc-poc command-line entry point
 │   ├── container.py                 Composition root
