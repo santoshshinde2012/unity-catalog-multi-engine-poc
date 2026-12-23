@@ -13,6 +13,7 @@ from pathlib import Path
 from uc_multi_engine.catalog.server import LocalUCServerManager
 from uc_multi_engine.container import build_orchestrator
 from uc_multi_engine.domain.models import CatalogConfig, PocRunSummary
+from uc_multi_engine.e2e import discover_uc_home
 
 
 def _resolve_java_home(explicit: str | None) -> Path | None:
@@ -195,8 +196,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command != "run":
         return 1
 
-    if args.uc_home:
-        uc_home = Path(args.uc_home)
+    managed_uc_home = Path(args.uc_home) if args.uc_home else None
+    if managed_uc_home is None and not args.endpoint:
+        managed_uc_home = discover_uc_home()
+
+    if managed_uc_home is not None:
+        uc_home = managed_uc_home
         work_dir = Path("uc-data")
         with LocalUCServerManager(
             uc_home=uc_home,

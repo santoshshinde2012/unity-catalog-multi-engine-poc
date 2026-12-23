@@ -2,12 +2,21 @@
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/santoshshin)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](pyproject.toml)
 [![Unity Catalog OSS](https://img.shields.io/badge/Unity%20Catalog%20OSS-0.8.0-FF3621)](https://github.com/unitycatalog/unitycatalog)
 [![Delta Lake](https://img.shields.io/badge/Delta%20Lake-table%20format-00ADD4)](https://delta.io/)
 
 Register **one** Delta Lake table in **Unity Catalog OSS** and read it from **three independent engines** (DuckDB, PySpark, and Delta-RS). Every engine returns the same answer, and revoking `SELECT` in Unity Catalog blocks the next read.
 
 The example is deliberately simple: a small public library with **200 synthetic book loans** stored in `library.circulation.library_loans`.
+
+## The Problem
+
+- **Copies drift.** When each team keeps its own extract of the same data, the numbers slowly stop matching and nobody knows which one is right.
+- **Permissions get repeated.** Access rules are often set again in every tool, so one tool can still allow a read that another tool blocks.
+- **One catalog fixes both.** With Unity Catalog OSS, the table is registered once. Every engine looks up the same table, and one permission change applies to all of them.
+
+This POC shows that idea end to end on a laptop, with no cloud account and no paid service.
 
 ---
 
@@ -43,6 +52,83 @@ flowchart LR
 
 ---
 
+## Prerequisites and Local Setup
+
+| Requirement | Needed for | Notes |
+| --- | --- | --- |
+| Python 3.11 or newer | Everything | |
+| [uv](https://docs.astral.sh/uv/) | `make setup` | Or use plain `python3 -m venv` and `pip` |
+| Java 17 or newer | Unity Catalog OSS and local PySpark | `JAVA_HOME` is detected from the environment or `~/opt/java` |
+| Unity Catalog OSS v0.8.0 built locally | Managed local server | Build it with `scripts/bootstrap_uc.sh` (needs `git` and downloads sbt dependencies on first build) |
+| make | Convenience targets | Every target also has a direct command listed below |
+
+From a fresh clone:
+
+```bash
+git clone https://github.com/santoshshinde2012/unity-catalog-multi-engine-poc.git
+cd unity-catalog-multi-engine-poc
+make setup
+
+# Build Unity Catalog OSS once (installs to ~/opt/unitycatalog by default)
+scripts/bootstrap_uc.sh
+```
+
+The end-to-end runner finds Unity Catalog OSS automatically through `UC_HOME`, `~/opt/unitycatalog*`, `/opt/unitycatalog*`, or a `unitycatalog*` folder inside the repository. To point at another location:
+
+```bash
+export UC_HOME=/path/to/unitycatalog
+```
+
+---
+
+## Run End to End Locally
+
+One command starts an isolated local Unity Catalog OSS server with authorization enabled, runs the three-engine parity check and the access-revocation check, runs the four-principal Casbin RBAC matrix and the Delta schema-evolution parity check, and then stops the server:
+
+```bash
+make all
+# same as: .venv/bin/python scripts/run_all.py
+```
+
+Verified summary output (exit code `0`):
+
+```text
+================================================================
+Unity Catalog OSS Multi-Engine — End-to-End Summary [PASS]
+================================================================
+  Core 3-engine parity : PASS (3 engines agreed)
+  Core revoke 403 check: PASS
+  Casbin RBAC matrix   : 12/12 principal/engine cells matched
+  Delta schema parity  : PASS (250 rows, Delta v1, late_fee_usd)
+  Elapsed time         : 78.98s
+  Deep verification    : output/deep_verification.json
+================================================================
+```
+
+Elapsed time varies by machine, and the first PySpark start downloads the Unity Catalog Spark connector if it is not cached yet.
+
+### Individual steps
+
+| Command | Direct equivalent | What it does |
+| --- | --- | --- |
+| `make run` | `.venv/bin/uc-poc run` | Core run: finds the local Unity Catalog OSS build, boots a managed server with authorization enabled, checks three-engine parity and access revocation, writes `output/run-summary.json`, and stops the server |
+| `make benchmark` | same as `make all` | Runs the full end-to-end suite, including the RBAC matrix and schema-evolution parity |
+| `make test` | `.venv/bin/pytest -q` | Test suite (13 tests) |
+| `make lint` | `ruff check .` and `ruff format --check .` | Lint and format check |
+| `make clean` | `rm -rf data output uc-data ...` | Removes generated tables, reports, local catalog state, and caches |
+
+The core run exits with `0` on success, `2` if the engines disagree, and `3` if the access check fails.
+
+By default, `uc-poc run` starts its own managed server from the local Unity Catalog OSS build. To use a Unity Catalog OSS server that is already running, pass `--endpoint`:
+
+```bash
+.venv/bin/uc-poc run --endpoint http://127.0.0.1:8080 --skip-access-check
+```
+
+Useful options: `--rows` (default `200`), `--port` (default `18080` for the managed server), `--skip-spark`, `--java-home`, and `--output-json`. For the end-to-end runner: `--uc-home`, `--java-home`, `--port` (default `18080`), and `--deep-port` (default `18088`).
+
+---
+
 ## Live Verified Snapshots
 
 Both snapshots are rendered from the real terminal output of a live end-to-end run against Unity Catalog OSS v0.8.0 with `server.authorization=enable`. The storage location is shown relative to the repository.
@@ -61,17 +147,7 @@ The test user `analyst@library.local` reads all **200** rows while `SELECT` is g
 
 ---
 
-## Why This Matters
-
-- **Copies drift.** When each team keeps its own extract of the same data, the numbers slowly stop matching and nobody knows which one is right.
-- **Permissions get repeated.** Access rules are often set again in every tool, so one tool can still allow a read that another tool blocks.
-- **One catalog fixes both.** With Unity Catalog OSS, the table is registered once. Every engine looks up the same table, and one permission change applies to all of them.
-
-This POC shows that idea end to end on a laptop, with no cloud account and no paid service.
-
----
-
-## What the Run Verifies
+## Verified Run Results
 
 | Check | Expected | Verified result |
 | --- | --- | --- |
@@ -86,107 +162,7 @@ This POC shows that idea end to end on a laptop, with no cloud account and no pa
 
 ---
 
-## SOLID Architecture
-
-| Principle | How it is applied | Where |
-| --- | --- | --- |
-| **Single Responsibility** | Each module does one job: domain values, loan generation, Delta writing, Unity Catalog REST calls, token signing, local server lifecycle, one module per engine, result comparison, access verification, orchestration, and the CLI. | `domain/models.py`, `data/generator.py`, `data/writer.py`, `catalog/client.py`, `catalog/tokens.py`, `catalog/server.py`, `engines/*.py`, `verification/*.py`, `orchestrator.py`, `cli.py` |
-| **Open/Closed** | A new engine (for example Trino or Daft) is added as a new `QueryEngine` class and wired in the composition root. The orchestrator and comparator stay unchanged. | `engines/`, `container.py` |
-| **Liskov Substitution** | `DuckDBEngine`, `SparkEngine`, and `DeltaRsEngine` can replace each other behind `QueryEngine` and all return the same `EngineQueryResult` shape. | `engines/duckdb_engine.py`, `engines/spark_engine.py`, `engines/deltars_engine.py` |
-| **Interface Segregation** | Small `Protocol` interfaces, one per role: `LoanGenerator`, `DeltaTableWriter`, `TableCatalogClient`, `PermissionManager`, `TokenIssuer`, `QueryEngine`, `ResultComparator`. | `domain/protocols.py` |
-| **Dependency Inversion** | The orchestrator and access verifier depend only on protocols. Concrete classes are created in one place. | `orchestrator.py`, `verification/access_verifier.py`, `container.py` |
-
-### Project Layout
-
-```text
-.
-├── src/uc_multi_engine/
-│   ├── domain/          # Immutable models and Protocol interfaces
-│   ├── data/            # Deterministic loan generator and Delta writer
-│   ├── catalog/         # Unity Catalog REST client, token signing, local server manager
-│   ├── engines/         # DuckDB, PySpark, and Delta-RS query engines
-│   ├── verification/    # Cross-engine comparator and access-revocation verifier
-│   ├── orchestrator.py  # End-to-end flow
-│   ├── container.py     # Composition root
-│   └── cli.py           # uc-poc command-line entrypoint
-├── tests/               # Unit and integration tests
-├── docs/images/         # Snapshots from the live verified run
-├── .github/FUNDING.yml
-├── Makefile
-└── pyproject.toml
-```
-
----
-
-## Quickstart
-
-### Prerequisites
-
-- Python 3.11 or newer, and [`uv`](https://docs.astral.sh/uv/) (or `pip`)
-- Java 17 or newer, with `JAVA_HOME` set (needed by Unity Catalog OSS and local PySpark)
-- A local build of [Unity Catalog OSS](https://github.com/unitycatalog/unitycatalog) v0.8.0
-
-### Install
-
-```bash
-git clone https://github.com/santoshshinde2012/unity-catalog-multi-engine-poc.git
-cd unity-catalog-multi-engine-poc
-make setup
-# Run complete end-to-end verification (UC OSS lifecycle, 3-engine parity, RBAC matrix & Delta schema evolution):
-make all
-# (If UC OSS is not yet built locally, run: scripts/bootstrap_uc.sh)
-```
-
-### Test and lint
-
-```bash
-make test    # pytest
-make lint    # ruff check and ruff format --check
-```
-
-### Run end to end
-
-```bash
-# Boots a local Unity Catalog OSS server with authorization enabled,
-# runs all three engines and the access-revocation check, then stops the server.
-.venv/bin/uc-poc run --uc-home /path/to/unitycatalog
-```
-
-The run prints the summary shown in the snapshots and writes a JSON report to `output/run-summary.json`. It exits with `0` on success, `2` if the engines disagree, and `3` if the access check fails.
-
-To use a Unity Catalog OSS server that is already running:
-
-```bash
-.venv/bin/uc-poc run --endpoint http://127.0.0.1:8080 --skip-access-check
-```
-
-Useful options: `--rows` (default `200`), `--port` (default `18080` for the managed server), `--skip-spark`, `--java-home`, and `--output-json`.
-
-### Clean up
-
-```bash
-make clean   # removes generated data, output, and local catalog state
-```
-
----
-
-## Budget and Compute Needs
-
-| Item | What is needed | Cost |
-| --- | --- | --- |
-| Compute | One laptop or small VM with 4 CPU cores and 8 GB RAM | No extra cost |
-| Unity Catalog OSS | Local server built from source, started and stopped by the POC | Free (open source) |
-| Query engines | DuckDB, local PySpark, and Delta-RS installed as Python packages | Free (open source) |
-| Storage | About 1 MB for the Delta table and local catalog database | No extra cost |
-| Cloud services | None required | $0 |
-
----
-
-## Data and Privacy
-
-All data is synthetic and generated with a fixed seed. The only user in the access check is the fictional `analyst@library.local`. No real people, credentials, or external services are involved.
-
-## Verified Multi-Principal RBAC Matrix & DML Schema-Evolution Parity
+## Verified Local Benchmarks and Trade-Offs
 
 All results below were measured live against an isolated Unity Catalog OSS v0.8.0 server with Casbin RBAC authorization enabled.
 
@@ -214,23 +190,82 @@ After appending 50 new loans with a new nullable `late_fee_usd` column (`schema_
 - **Shared core:** Three-level namespace (`catalog.schema.table`), external/managed Delta tables, Iceberg REST Catalog API, Casbin/grant-based table privileges, and multi-engine interoperability (DuckDB, PySpark, Delta-RS, Trino).
 - **Managed-only capabilities:** Automatic column-level lineage capture, built-in audit system tables, ABAC row filters and column masks, governed tags/classification, Lakehouse Monitoring, and turnkey cloud credential vending without custom server operations.
 
-### How to Run the Deep Verification Suite
+---
 
-```bash
-python -c "
-from pathlib import Path
-from uc_multi_engine.experiments.deep_verification import UcDeepExperimentSuite
-report = UcDeepExperimentSuite(
-    uc_home=Path('/home/box/opt/unitycatalog-0.8.0'),
-    work_dir=Path('output/deep_verification_run'),
-    port=18088,
-    java_home=Path('/home/box/opt/java'),
-).run_all(Path('output/deep_verification.json'))
-print(report.to_json())
-"
-pytest -q
+## SOLID Architecture
+
+| Principle | How it is applied | Where |
+| --- | --- | --- |
+| **Single Responsibility** | Each module does one job: domain values, loan generation, Delta writing, Unity Catalog REST calls, token signing, local server lifecycle, one module per engine, result comparison, access verification, orchestration, and the CLI. | `domain/models.py`, `data/generator.py`, `data/writer.py`, `catalog/client.py`, `catalog/tokens.py`, `catalog/server.py`, `engines/*.py`, `verification/*.py`, `orchestrator.py`, `cli.py` |
+| **Open/Closed** | A new engine (for example Trino or Daft) is added as a new `QueryEngine` class and wired in the composition root. The orchestrator and comparator stay unchanged. | `engines/`, `container.py` |
+| **Liskov Substitution** | `DuckDBEngine`, `SparkEngine`, and `DeltaRsEngine` can replace each other behind `QueryEngine` and all return the same `EngineQueryResult` shape. | `engines/duckdb_engine.py`, `engines/spark_engine.py`, `engines/deltars_engine.py` |
+| **Interface Segregation** | Small `Protocol` interfaces, one per role: `LoanGenerator`, `DeltaTableWriter`, `TableCatalogClient`, `PermissionManager`, `TokenIssuer`, `QueryEngine`, `ResultComparator`. | `domain/protocols.py` |
+| **Dependency Inversion** | The orchestrator and access verifier depend only on protocols. Concrete classes are created in one place. | `orchestrator.py`, `verification/access_verifier.py`, `container.py` |
+
+---
+
+## Budget and Compute Requirements
+
+| Item | What is needed | Cost |
+| --- | --- | --- |
+| Compute | One laptop or small VM with 4 CPU cores and 8 GB RAM | USD 0 |
+| Unity Catalog OSS | Local server built from source, started and stopped by the POC | USD 0 (open source) |
+| Query engines | DuckDB, local PySpark, and Delta-RS installed as Python packages | USD 0 (open source) |
+| Storage | About 1 MB for the Delta table and local catalog database | USD 0 |
+| Cloud services | None required | USD 0 |
+
+---
+
+## Data and Privacy
+
+All data is synthetic and generated with a fixed seed. The only user in the access check is the fictional `analyst@library.local`. No real people, credentials, or external services are involved.
+
+---
+
+## Repository Structure
+
+```text
+.
+├── .github/FUNDING.yml              GitHub Sponsors and Buy Me a Coffee links
+├── .gitignore                       Ignored local environments, outputs, and caches
+├── README.md                        This guide
+├── Makefile                         Local setup, run, test, and clean targets
+├── pyproject.toml                   Project metadata and dependencies
+├── scripts/
+│   ├── bootstrap_uc.sh              Clones and builds Unity Catalog OSS v0.8.0
+│   └── run_all.py                   Single-command end-to-end runner
+├── docs/images/                     Two snapshots from the live verified run
+│   ├── 01-multi-engine-agreement.png
+│   └── 02-access-revocation-403.png
+├── src/uc_multi_engine/
+│   ├── cli.py                       uc-poc command-line entry point
+│   ├── container.py                 Composition root
+│   ├── e2e.py                       End-to-end orchestration and summary
+│   ├── orchestrator.py              Core multi-engine flow
+│   ├── catalog/                     Unity Catalog REST client, token signing, local server manager
+│   ├── data/                        Deterministic loan generator and Delta writer
+│   ├── domain/                      Immutable models and Protocol interfaces
+│   ├── engines/                     DuckDB, Delta-RS, and PySpark query engines
+│   ├── experiments/                 RBAC matrix and schema-evolution verification
+│   └── verification/                Cross-engine comparator and access-revocation verifier
+└── tests/                           Unit, integration, and deep verification tests
 ```
+
+---
+
+## Local Troubleshooting and Cleanup
+
+| Issue | What to do |
+| --- | --- |
+| Start from a clean state | `make clean` removes `data/`, `output/`, `uc-data/`, Spark and Derby folders, and caches |
+| Unity Catalog OSS not found | Run `scripts/bootstrap_uc.sh`, or set `UC_HOME=/path/to/unitycatalog` |
+| Java not found | Install Java 17 or newer and set `JAVA_HOME` |
+| Port `18080` or `18088` already in use | Run `.venv/bin/python scripts/run_all.py --port 18180 --deep-port 18188` |
+| Check for leftover servers | `pgrep -fl unitycatalog` should print nothing after a run finishes |
+| First run is slow | The Spark connector download happens once and is cached afterwards |
+
+---
 
 ## Support
 
-If this POC is useful, you can support the work on [Buy Me a Coffee](https://buymeacoffee.com/santoshshin).
+If this POC is useful, you can support the work on [Buy Me a Coffee](https://buymeacoffee.com/santoshshin) or through [GitHub Sponsors](https://github.com/sponsors/santoshshinde2012).
