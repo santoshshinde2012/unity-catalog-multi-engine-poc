@@ -131,7 +131,10 @@ This POC shows that idea end to end on a laptop, with no cloud account and no pa
 ```bash
 git clone https://github.com/santoshshinde2012/unity-catalog-multi-engine-poc.git
 cd unity-catalog-multi-engine-poc
-make install
+make setup
+# Run complete end-to-end verification (UC OSS lifecycle, 3-engine parity, RBAC matrix & Delta schema evolution):
+make all
+# (If UC OSS is not yet built locally, run: scripts/bootstrap_uc.sh)
 ```
 
 ### Test and lint

@@ -134,7 +134,7 @@ class DeterministicLibraryLoanGenerator:
 
     def __init__(self, seed: int = 42, reference_date: date | None = None) -> None:
         self._seed = seed
-        self._reference_date = reference_date or date(2025, 6, 1)
+        self._reference_date = reference_date or date.fromordinal(730120)
 
     def generate(self, count: int = 200) -> tuple[LibraryLoan, ...]:
         """Generate count synthetic loans spanning returned, active, and overdue states."""

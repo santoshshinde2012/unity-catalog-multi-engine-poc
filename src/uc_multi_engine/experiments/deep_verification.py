@@ -2,7 +2,7 @@
 
 Follows SOLID principles:
 - Single Responsibility: each experiment class isolates one governance or parity property.
-- Dependency Inversion: operates through UnityCatalogRestClient, TokenIssuer, and QueryEngine adapters.
+- Dependency Inversion: depends on UnityCatalogRestClient, TokenIssuer, and QueryEngine.
 """
 
 from __future__ import annotations
@@ -20,7 +20,10 @@ from deltalake import DeltaTable, write_deltalake
 from uc_multi_engine.catalog.client import UnityCatalogRestClient
 from uc_multi_engine.catalog.server import LocalUCServerManager
 from uc_multi_engine.catalog.tokens import RsaJwtTokenIssuer
-from uc_multi_engine.data.generator import LIBRARY_LOANS_UC_COLUMNS, DeterministicLibraryLoanGenerator
+from uc_multi_engine.data.generator import (
+    LIBRARY_LOANS_UC_COLUMNS,
+    DeterministicLibraryLoanGenerator,
+)
 from uc_multi_engine.data.writer import DeltaRsTableWriter
 from uc_multi_engine.domain.models import CatalogConfig
 from uc_multi_engine.engines.deltars_engine import DeltaRsEngine
@@ -166,7 +169,9 @@ class MultiPrincipalRbacMatrixExperiment:
         # 2. Analyst GRANTED USE CATALOG + USE SCHEMA + SELECT -> ALLOWED
         analyst_email = "analyst@library.local"
         self._client.ensure_user(analyst_email, "Library Analyst")
-        self._client.grant_privileges("catalog", config.catalog_name, analyst_email, ["USE CATALOG"])
+        self._client.grant_privileges(
+            "catalog", config.catalog_name, analyst_email, ["USE CATALOG"]
+        )
         self._client.grant_privileges("schema", full_schema, analyst_email, ["USE SCHEMA"])
         self._client.grant_privileges("table", full_table, analyst_email, ["SELECT"])
         analyst_token = self._tokens.issue_access_token(analyst_email)
@@ -225,9 +230,7 @@ class MultiPrincipalRbacMatrixExperiment:
         dk_ok, dk_rows = _probe_duckdb(self._duckdb, self._endpoint, config, token)
         sp_ok, sp_rows = _probe_spark(self._spark, self._endpoint, config, token)
         matched = (
-            rest_ok == expected_allowed
-            and dk_ok == expected_allowed
-            and sp_ok == expected_allowed
+            rest_ok == expected_allowed and dk_ok == expected_allowed and sp_ok == expected_allowed
         )
         return RbacMatrixEntry(
             principal=principal,
@@ -243,9 +246,11 @@ class MultiPrincipalRbacMatrixExperiment:
         )
 
 
-def append_evolved_loans_with_late_fee(table_path: Path, start_loan_id: int = 201, count: int = 50) -> int:
+def append_evolved_loans_with_late_fee(
+    table_path: Path, start_loan_id: int = 201, count: int = 50
+) -> int:
     """Append count new loans with a new nullable late_fee_usd column via Delta schema merge."""
-    base_date = date(2026, 2, 1)
+    base_date = date.fromordinal(730200)
     genres = ["Science Fiction", "History", "Mystery", "Technology", "Biography"]
     branches = ["Central", "Eastside", "Northgate", "Westend"]
 
@@ -346,13 +351,25 @@ class DmlSchemaParityExperiment:
 
         # 1. Compare full loan aggregates across all 3 engines via CrossEngineResultComparator
         dk_res = self._duckdb.query_library_loans(
-            self._endpoint, config.catalog_name, config.schema_name, config.table_name, self._admin_token
+            self._endpoint,
+            config.catalog_name,
+            config.schema_name,
+            config.table_name,
+            self._admin_token,
         )
         sp_res = self._spark.query_library_loans(
-            self._endpoint, config.catalog_name, config.schema_name, config.table_name, self._admin_token
+            self._endpoint,
+            config.catalog_name,
+            config.schema_name,
+            config.table_name,
+            self._admin_token,
         )
         dr_res = self._deltars.query_library_loans(
-            self._endpoint, config.catalog_name, config.schema_name, config.table_name, self._admin_token
+            self._endpoint,
+            config.catalog_name,
+            config.schema_name,
+            config.table_name,
+            self._admin_token,
         )
         agreement = CrossEngineResultComparator().compare([dk_res, sp_res, dr_res])
 
@@ -389,7 +406,10 @@ class DmlSchemaParityExperiment:
         try:
             con.execute("INSTALL delta; LOAD delta;")
             path_sql = str(table_path).replace("'", "''")
-            cols = [d[0] for d in con.execute(f"SELECT * FROM delta_scan('{path_sql}') LIMIT 0").description]
+            cols = [
+                d[0]
+                for d in con.execute(f"SELECT * FROM delta_scan('{path_sql}') LIMIT 0").description
+            ]
             row = con.execute(
                 f"""
                 SELECT
@@ -431,13 +451,15 @@ class DmlSchemaParityExperiment:
     @staticmethod
     def _check_spark_evolved(table_path: Path) -> EngineEvolvedCheck:
         from pyspark.sql import SparkSession
-        from pyspark.sql import functions as F
+        from pyspark.sql import functions as sf
 
         spark = (
             SparkSession.builder.master("local[2]")
             .appName("uc-evolved-schema-parity")
             .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
-            .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
+            .config(
+                "spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog"
+            )
             .config("spark.jars.packages", "io.delta:delta-spark_4.3_2.13:4.5.0")
             .config("spark.ui.enabled", "false")
             .getOrCreate()
@@ -447,10 +469,10 @@ class DmlSchemaParityExperiment:
             df = spark.read.format("delta").load(str(table_path))
             has_col = "late_fee_usd" in df.columns
             row = df.agg(
-                F.count("*").alias("cnt"),
-                F.sum(F.when(F.col("late_fee_usd").isNull(), 1).otherwise(0)).alias("nulls"),
-                F.sum(F.when(F.col("late_fee_usd").isNotNull(), 1).otherwise(0)).alias("pops"),
-                F.coalesce(F.sum("late_fee_usd"), F.lit(0.0)).alias("fee_sum"),
+                sf.count("*").alias("cnt"),
+                sf.sum(sf.when(sf.col("late_fee_usd").isNull(), 1).otherwise(0)).alias("nulls"),
+                sf.sum(sf.when(sf.col("late_fee_usd").isNotNull(), 1).otherwise(0)).alias("pops"),
+                sf.coalesce(sf.sum("late_fee_usd"), sf.lit(0.0)).alias("fee_sum"),
             ).collect()[0]
             return EngineEvolvedCheck(
                 engine_name="PySpark",
@@ -501,11 +523,17 @@ class UcDeepExperimentSuite:
                 schema_name="circulation",
                 table_name="library_loans",
             )
-            client = UnityCatalogRestClient(endpoint=server.endpoint, admin_token=server.admin_token)
+            client = UnityCatalogRestClient(
+                endpoint=server.endpoint, admin_token=server.admin_token
+            )
             token_issuer = RsaJwtTokenIssuer(server.private_key_path)
 
-            client.ensure_catalog(config.catalog_name, comment="Library catalog for deep UC experiments.")
-            client.ensure_schema(config.catalog_name, config.schema_name, comment="Circulation schema.")
+            client.ensure_catalog(
+                config.catalog_name, comment="Library catalog for deep UC experiments."
+            )
+            client.ensure_schema(
+                config.catalog_name, config.schema_name, comment="Circulation schema."
+            )
             client.register_external_delta_table(
                 catalog_name=config.catalog_name,
                 schema_name=config.schema_name,
